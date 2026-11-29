@@ -24,6 +24,17 @@ function Require-HandoffStateAcl([string]$Path){
   if($rule.AccessControlType -eq 'Allow' -and ($rule.FileSystemRights -band $mutation) -and $rule.IdentityReference.Value -notin @('S-1-5-18','S-1-5-32-544')){throw 'Ordinary accounts cannot mutate handoff state'}
  }
 }
+function Test-HandoffTransport($Snapshot,$SourcePin,$TargetPin){
+ # Held, disconnected bystanders are already isolated by the router.
+ # Both endpoints must have an exact, ready, connected and unheld observation.
+ foreach($pin in @($SourcePin,$TargetPin)){
+  $route=@($Snapshot.nativeSessions|Where-Object {$_.binding.ThreadId -ceq $pin})
+  if($route.Count -ne 1 -or $route[0].ready -ne $true -or $route[0].nativeConnected -ne $true -or $route[0].held -ne $false){return $false}
+ }
+ if($Snapshot.nativeTransportHealthy -eq $true){return $true}
+ $down=@($Snapshot.degradedTopics|Where-Object {$_.disconnected -eq $true})
+ return $down.Count -gt 0 -and @($down|Where-Object {$_.held -ne $true -or $_.ThreadId -in @($SourcePin,$TargetPin)}).Count -eq 0
+}
 if($SelfTest){
  if($env:OS -ne 'Windows_NT'){throw 'Windows ACL fixture required'}
  $fixture=Join-Path ([IO.Path]::GetTempPath()) ('khadang-handoff-acl-'+[Guid]::NewGuid().ToString('N'));[IO.Directory]::CreateDirectory($fixture)|Out-Null
@@ -37,6 +48,10 @@ if($SelfTest){
   $denied=$false;try{Require-HandoffStateAcl $fixture}catch{$denied=$true};if(-not $denied){throw 'Ordinary mutation accepted'};$checks++
   $acl.RemoveAccessRuleAll([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new('S-1-1-0'),'Write','Allow'));Set-Acl -LiteralPath $fixture -AclObject $acl
   Require-HandoffStateAcl $fixture;$checks++
+  $snapshot=@{nativeTransportHealthy=$false;nativeSessions=@(@{binding=@{ThreadId='a'};ready=$true;nativeConnected=$true;held=$false},@{binding=@{ThreadId='b'};ready=$true;nativeConnected=$true;held=$false});degradedTopics=@(@{ThreadId='c';disconnected=$true;held=$true})}
+  if(!(Test-HandoffTransport $snapshot a b)){throw 'Unrelated held route blocked healthy handoff'};$checks++
+  $snapshot.nativeSessions[1].nativeConnected=$false;if(Test-HandoffTransport $snapshot a b){throw 'Disconnected target accepted'};$checks++
+  $snapshot.nativeSessions[1].nativeConnected=$true;$snapshot.degradedTopics[0].held=$false;if(Test-HandoffTransport $snapshot a b){throw 'Unisolated transport outage accepted'};$checks++
   Write-Output "Passed $checks controller-handoff ACL publication checks (no production state/credentials/network/models)."
  }finally{[IO.Directory]::Delete($fixture,$true)}
  return
@@ -54,7 +69,7 @@ $proof=[IO.File]::ReadAllText("$root\state\probe.json")|ConvertFrom-Json
 $s=[IO.File]::ReadAllText("$root\state\status.json")|ConvertFrom-Json
 if((Get-Service KhadangRouter).Status -ne 'Running' -or -not $proof.verified -or -not $proof.credentialAndCodeDenied -or
  (Get-FileHash "$root\bin\KhadangRouter.dll").Hash -ne $proof.routerSha256 -or (Get-FileHash "$root\config.json").Hash -ne $proof.policySha256 -or
- [DateTimeOffset]$s.at -lt [DateTimeOffset]::UtcNow.AddMinutes(-1) -or -not $s.nativeTransportHealthy -or -not $s.backgroundHealthy){throw 'Fresh accepted live router required'}
+ [DateTimeOffset]$s.at -lt [DateTimeOffset]::UtcNow.AddMinutes(-1) -or -not (Test-HandoffTransport $s $SourceThread $TargetThread) -or -not $s.backgroundHealthy){throw 'Fresh accepted live router required'}
 Require-HandoffStateAcl $p.StateDirectory
 $bindings=@([RouterReceipts]::Read('SELECT payload FROM bindings')|ForEach-Object {$_[0]|ConvertFrom-Json})
 $source=@($bindings|Where-Object ThreadId -eq $SourceThread);$target=@($bindings|Where-Object ThreadId -eq $TargetThread)

@@ -22,6 +22,16 @@ can span an observer restart. A repeated tool result does not duplicate the
 upload. The Claude app's delivery confirmation and the Telegram upload receipt
 are recorded separately.
 
+For registered Linux Claude sessions, the user-level `PreToolUse` command hook
+for `SendUserFile` runs `scripts/claude_file_preflight.py <session-roots.json>`.
+The JSON object maps exact native thread IDs to their bound workspace paths from
+the PC registry. Refresh this map after adding or rebinding Claude topics. The
+hook returns exit code 2 for an undeliverable batch and tells Claude where to
+stage the files before retrying. Other sessions pass through. The router and
+ordinary-owner connector still enforce the upload boundary. To verify a change
+live, correlate the successful native tool result with one confirmed Telegram
+photo receipt per expected file hash in the original chat and topic.
+
 The personal PC policy allows 16 files per final, each at most 20 MiB. This is
 a local bound, not Telegram's document-upload maximum. Telegram documents
 multipart uploads, a 10 MB photo limit and 50 MB document limit in its
