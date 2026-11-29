@@ -307,15 +307,21 @@ public sealed partial class Router
                     var content = frame.GetProperty("message").GetProperty("content");
                     if (content.ValueKind == JsonValueKind.Array)
                         foreach (var block in content.EnumerateArray())
+                        {
                             if (block.TryGetProperty("type", out var blockType) && blockType.GetString() == "tool_result" &&
-                                block.TryGetProperty("tool_use_id", out var toolId) && session.ClaudeTools.TryGetValue(toolId.GetString()!, out var tool))
+                                block.TryGetProperty("tool_use_id", out var toolId))
                             {
+                                var id = toolId.GetString()!;
+                                if (!session.ClaudeTools.TryGetValue(id, out var tool) || tool.GetProperty("name").GetString() == "SendUserFile")
+                                    ObserveClaudeFileResult(session, id, block);
+                                if (tool.ValueKind == JsonValueKind.Undefined) continue;
                                 var status = block.TryGetProperty("is_error", out var failed) && failed.ValueKind == JsonValueKind.True ? "failed" : "completed";
                                 session.ClaudeToolStatuses[toolId.GetString()!] = status;
                                 var completed = ClaudeTerminalView.Tool(tool, status, block);
                                 session.ClaudeToolCompletions[toolId.GetString()!] = completed;
                                 session.Bubble.Upsert("ctool:" + toolId.GetString(), completed, important: status == "failed");
                             }
+                        }
                     var preview = ClaudeInput.Preview(content);
                     if (preview.Length > 0) session.Bubble.Append("\n↪ " + preview + "\n");
                 }
@@ -365,7 +371,11 @@ public sealed partial class Router
                             var text = block.GetProperty("text").GetString()!;
                             session.Bubble.Upsert("cagent:" + messageId + ":" + index, text); answer.Add(text);
                         }
-                        else if (block.GetProperty("type").GetString() == "tool_use") DisplayClaudeTool(session, block);
+                        else if (block.GetProperty("type").GetString() == "tool_use")
+                        {
+                            ObserveClaudeFileRequest(session, block);
+                            DisplayClaudeTool(session, block);
+                        }
                         index++;
                     }
                     if (!content.Any(b => b.GetProperty("type").GetString() == "tool_use")) ConsiderAnswer(session, string.Join("\n\n", answer));

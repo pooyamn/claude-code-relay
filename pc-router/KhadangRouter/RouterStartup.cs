@@ -150,7 +150,9 @@ public sealed partial class Router
                 if (session.InitializationOverflow) HoldStartupRoute(session, new InvalidDataException("Startup event buffer exceeded; exact native reconciliation required"));
                 if (!session.PreserveSavedBubble)
                     while (session.InitialEvents.TryDequeue(out var frame)) ObserveCodexSafely(session.Native, frame);
-                session.InitialEvents.Clear(); Persist(session);
+                session.InitialEvents.Clear();
+                if (binding.Backend == "claude") DrainClaudeFiles(session);
+                Persist(session);
             }
             attachSlots.Release();
         }

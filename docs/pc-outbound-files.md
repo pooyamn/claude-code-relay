@@ -15,6 +15,13 @@ also request uploads, and their placeholders are removed from the prose.
 Fenced/inline code, escaped image syntax, remote image URLs and ordinary
 Markdown file links do not upload.
 
+Native Claude Code can also send files with `SendUserFile`. Khadang pairs the
+primary session's tool call with its successful tool result and places each
+requested local path in the same topic's file outbox. The call and its result
+can span an observer restart. A repeated tool result does not duplicate the
+upload. The Claude app's delivery confirmation and the Telegram upload receipt
+are recorded separately.
+
 The personal PC policy allows 16 files per final, each at most 20 MiB. This is
 a local bound, not Telegram's document-upload maximum. Telegram documents
 multipart uploads, a 10 MB photo limit and 50 MB document limit in its

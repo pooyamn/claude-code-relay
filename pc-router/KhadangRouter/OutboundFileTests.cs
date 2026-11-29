@@ -80,6 +80,29 @@ public static class OutboundFileTests
         var pending = (Queue<FinalAnswerState>)type.GetField("PendingAnswers", flags | BindingFlags.Public)!.GetValue(session)!;
         pending.Enqueue(goalAnswer); await Flush();
         Check(goalAnswer.Delivered && pending.Count == 0, "Goal final file is delivered and dequeued independently of live bubble");
+        var onClaude = typeof(Router).GetMethod("OnClaude", flags)!;
+        void Frame(object content, string role, string? parent = null, string? pin = null)
+        {
+            var frame = JsonSerializer.SerializeToElement(new { type = role, session_id = pin ?? binding.ThreadId,
+                uuid = Guid.NewGuid().ToString(), parent_tool_use_id = parent, message = new { role, content = new[] { content } } });
+            onClaude.Invoke(router, new[] { session, (object)frame });
+        }
+        object Tool(string id) => new { type = "tool_use", id, name = "SendUserFile", input = new { files = new[] { png, zip } } };
+        object Result(string id, bool failed = false) => new { type = "tool_result", tool_use_id = id, is_error = failed, content = "2 files delivered to user." };
+        var before = bot.Uploads.Count;
+        Frame(Tool("native-files"), "assistant"); await Flush();
+        Frame(Result("native-files"), "user", parent: "nested"); Frame(Result("native-files"), "user", pin: "other");
+        Frame(Tool("native-failure"), "assistant"); Frame(Result("native-failure", true), "user"); await Flush();
+        Check(bot.Uploads.Count == before, "Incomplete, failed and cross-session Claude file tools cannot upload");
+        Frame(Result("native-files"), "user"); await Flush(); await Flush();
+        Frame(Tool("native-files"), "assistant"); Frame(Result("native-files"), "user"); await Flush();
+        Check(bot.Uploads.Skip(before).SequenceEqual([true, false]), "Native Claude file tool sends all files once even on replay");
+        var init = type.GetField("Initializing", flags | BindingFlags.Public)!;
+        init.SetValue(session, true); Frame(Tool("startup-files"), "assistant"); Frame(Result("startup-files"), "user");
+        Check(ledger.Get("claude/file-ready/" + binding.ThreadId + "/startup-files") != null, "Successful file result survives startup before bubble persistence");
+        init.SetValue(session, false); typeof(Router).GetMethod("DrainClaudeFiles", flags)!.Invoke(router, new[] { session }); await Flush(); await Flush();
+        Check(bot.Uploads.Count == before + 4 && ledger.Get("claude/file-ready/" + binding.ThreadId + "/startup-files") == null,
+            "Startup-ready files move atomically into the normal hash-bound outbox");
         return checks;
     }
     private sealed class Files : IOutboundFiles
