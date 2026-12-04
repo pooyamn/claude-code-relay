@@ -360,6 +360,25 @@ class PcClaudeStdioTests(unittest.TestCase):
             with self.subTest(rows=rows), self.assertRaises(Denied):
                 bridge.quiescent_history(self.history(*rows), SESSION, WORKSPACE)
 
+    def test_primary_turn_dequeues_ahead_of_confirmed_notices(self):
+        q = {'type': 'queue-operation'}
+        a, b = '<task-notification>A', '<task-notification>B'
+        def remove(text, uid):
+            return {**q, 'operation': 'remove', 'content': text, 'reason': 'absorbed_mid_turn',
+                    'commandUuid': uid, 'deliveryId': uid}
+        first = remove(a, SESSION)
+        second = remove(b, '00000000-0000-4000-8000-000000000002')
+        events = [{**q, 'operation': 'enqueue', 'content': x} for x in (a, b)]
+        events += [{**q, 'operation': 'enqueue'}, {**q, 'operation': 'dequeue'}]
+        user = {'type': 'user', 'origin': {'kind': 'human'}, 'turnOrigin': 'human', 'promptSource': 'sdk',
+                'promptId': SESSION, 'turnPromptId': SESSION, 'message': {'role': 'user', 'content': 'Hello'}}
+        end = {'type': 'assistant', 'message': {'role': 'assistant', 'content': [], 'stop_reason': 'end_turn'}}
+        bridge.quiescent_history(self.history(*events, user, first, second, end), SESSION, WORKSPACE)
+        for tail in ((first, second), (user, first), (user, first, {**q, 'operation': 'dequeue'}),
+                     (user, first, remove(b, SESSION)), (user, {**first, 'reason': 'cancelled'}, second)):
+            with self.subTest(tail=tail), self.assertRaises(Denied):
+                bridge.quiescent_history(self.history(*events, *tail, end), SESSION, WORKSPACE)
+
     def test_reviewed_prefix_requires_full_record_boundary_and_exact_digest(self):
         for prefix in (b'partial', b'{}'):
             review = {'path': '/unused', 'bytes': len(prefix), 'sha256': hashlib.sha256(prefix).hexdigest()}

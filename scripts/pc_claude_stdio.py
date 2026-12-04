@@ -470,6 +470,9 @@ def quiescent_history(source, session, workspace, *, initially_terminal=False, r
     """
     reviewed_background = reviewed_background or {}
     tools, queued, terminal = set(), [], initially_terminal
+    dequeued_notice = None
+    primary_seen = False
+    batch_receipts = set()
     tool_origins = {}
     absorbed, background, finished = {}, {}, {}
     def task_notification(text, origin):
@@ -512,10 +515,30 @@ def quiescent_history(source, session, workspace, *, initially_terminal=False, r
             if type(prompt) is str and '<task-notification' in prompt:
                 if attachment.get('commandMode') != 'task-notification': raise Denied('Invalid task command mode')
                 task_notification(prompt, attachment.get('origin'))
+        if dequeued_notice is not None and not primary_seen:
+            primary_seen = (kind == 'user' and row.get('origin') == {'kind': 'human'} and
+                            row.get('turnOrigin') == 'human' and row.get('promptSource') == 'sdk' and
+                            type(row.get('promptId')) is str and row['promptId'] == row.get('turnPromptId'))
+            if not primary_seen:
+                dequeued_notice = None
         if kind == 'queue-operation':
             operation = row.get('operation')
+            # Start with FIFO. A native human turn followed by an exact removal
+            # of that same head proves the structured prompt took priority.
+            priority = (dequeued_notice is not None and primary_seen and operation == 'remove' and
+                        row.get('content') == dequeued_notice)
+            if priority:
+                queued[-1] = dequeued_notice
+            dequeued_notice, primary_seen = None, False
+            if batch_receipts and operation != 'remove':
+                raise Denied('Incomplete priority-dequeue notification receipts')
             if operation == 'enqueue': queued.append(row.get('content'))
-            elif operation == 'dequeue' and queued: queued.pop(0)
+            elif operation == 'dequeue' and queued:
+                head = queued.pop(0)
+                if (queued and queued[-1] is None and 'content' not in row and
+                        all(type(v) is str and v.startswith('<task-notification>') for v in [head, *queued[:-1]]) and
+                        len(set(queued)) == len(queued) and head not in queued):
+                    dequeued_notice = head
             elif operation == 'remove':
                 # Native 2.1.288 records a steered message absorbed by the
                 # active turn as remove, not dequeue. Accept only that known
@@ -542,7 +565,13 @@ def quiescent_history(source, session, workspace, *, initially_terminal=False, r
                 elif type(content) is not str or not content or queued.count(content) != 1 or \
                         key in absorbed and absorbed[key] != content:
                     raise Denied('Unmatched native queue content')
+                if priority or batch_receipts:
+                    if key in batch_receipts:
+                        raise Denied('Reused priority-dequeue notification receipt')
+                    batch_receipts.add(key)
                 queued.remove(remove_content)
+                if not queued:
+                    batch_receipts.clear()
                 absorbed.pop(key, None)
             else: raise Denied('Unknown or unmatched native queue operation')
         elif kind in ('user', 'assistant'):
