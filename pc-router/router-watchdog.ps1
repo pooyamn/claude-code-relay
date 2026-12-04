@@ -7,8 +7,25 @@ function Get-RecentWatchdogAttempts($Prior,[DateTimeOffset]$Now) {
   if($null -ne $attempt -and [DateTimeOffset]$attempt -gt $Now.AddMinutes(-10)){$attempt}
  }
 }
+function Read-WatchdogRecord([string]$File,[DateTimeOffset]$Now) {
+ if(-not [IO.File]::Exists($File)){return $null}
+ $raw=[IO.File]::ReadAllText($File)
+ try {
+  $record=$raw|ConvertFrom-Json -ErrorAction Stop
+  if($null -eq $record -or $null -eq $record.PSObject.Properties['attempts']){throw [FormatException]::new('Missing watchdog attempt history')}
+  $null=@(Get-RecentWatchdogAttempts $record $Now)
+  return $record
+ }catch{
+  # A damaged journal cannot prove the previous restart budget. Charge the
+  # full cooldown once; the next successful write stores the absolute times.
+  $stamp=$Now.ToString('o')
+  return @{attempts=@($stamp,$stamp,$stamp);consecutiveBad=0}
+ }
+}
 function Save-WatchdogRecord([string]$File,[string]$Record) {
- $tmp=$File+'.new';[IO.File]::WriteAllText($tmp,$Record,[Text.UTF8Encoding]::new($false))
+ $tmp=$File+'.new';$bytes=[Text.Encoding]::UTF8.GetBytes($Record)
+ $stream=[IO.File]::Open($tmp,'Create','Write','None')
+ try{$stream.Write($bytes,0,$bytes.Length);$stream.Flush($true)}finally{$stream.Dispose()}
  # Windows PowerShell converts plain $null to an empty backup filename.
  if(Test-Path $File){[IO.File]::Replace($tmp,$File,[System.Management.Automation.Language.NullString]::Value)}else{[IO.File]::Move($tmp,$File)}
 }
@@ -43,6 +60,9 @@ if($SelfTest){
    Save-WatchdogRecord $fixture $text;$tests++
    if([IO.File]::ReadAllText($fixture) -cne $text){throw 'Atomic watchdog write regression'}
   }
+  [IO.File]::WriteAllBytes($fixture,[byte[]]::new(471))
+  $recovered=Read-WatchdogRecord $fixture $now;$tests++
+  if(@(Get-RecentWatchdogAttempts $recovered $now).Count -ne 3 -or @(Get-RecentWatchdogAttempts $recovered ($now.AddMinutes(11))).Count){throw 'Corrupt state must cool down once'}
  }finally{if(Test-Path $fixture){Remove-Item -LiteralPath $fixture};if(Test-Path ($fixture+'.new')){Remove-Item -LiteralPath ($fixture+'.new')}}
  $s=$healthy.Clone();$s.service='Stopped';Check 'Start' $s
  $s=$healthy.Clone();$s.service='StartPending';Check 'Wait' $s
@@ -84,7 +104,7 @@ try{
  $startup="$native\router-startup.ps1"
  if((Get-FileHash $startup).Hash -ne '2B4692B2F9DDD8B3F73A42186546D3B892326C32A319FF816586AC3ED94D5665'){throw 'Startup supervisor changed; no recovery'}
  $now=[DateTimeOffset]::UtcNow;$file="$root\state\watchdog.json"
- $prior=if(Test-Path $file){Get-Content $file -Raw -Encoding UTF8|ConvertFrom-Json}else{$null}
+ $prior=Read-WatchdogRecord $file $now
  $attempts=@(Get-RecentWatchdogAttempts $prior $now)
  $statusAge=1e9;$pollAge=1e9;$processAge=0;$nativeHealthy=$null;$restartSafe=$null;$topicsHealthy=$null;$transportRestartable=$null;$degradedTopics=@()
  if($service.State -eq 'Running'){

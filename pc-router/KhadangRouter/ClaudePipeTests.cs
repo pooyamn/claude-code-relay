@@ -59,6 +59,8 @@ internal static class ClaudePipeTests
             ClaudeWorkerHost.ResetPipe(server);
         }
         server.Dispose(); ClaudeWorkerHost.ResetPipe(server); checks++;
+        Check(ClaudeWorkerHost.OpenFailure(new NativeRejected("remote_control")) && !ClaudeWorkerHost.OpenFailure(new NullReferenceException()),
+            "Rejected Remote Control enrollment holds only the requested worker");
         Check(!ClaudeWorkerHost.ClientFault(new NullReferenceException()) &&
             !ClaudeWorkerHost.ClientFault(new OutOfMemoryException()), "Programming/resource faults are not hidden as client disconnects");
         return checks;

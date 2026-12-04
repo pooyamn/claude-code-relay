@@ -70,8 +70,8 @@ if($oldFast.HiberbootEnabled -ne 0){
  New-ItemProperty -LiteralPath $fast -Name HiberbootEnabled -Value 0 -PropertyType DWord -Force|Out-Null;$changed=$true
 }
 if(-not (Test-Path $au)){New-Item -Path $au -Force|Out-Null}
-foreach($name in @('NoAutoUpdate','NoAutoRebootWithLoggedOnUsers')){
- if($oldAU.$name -ne 1){New-ItemProperty -LiteralPath $au -Name $name -Value 1 -PropertyType DWord -Force|Out-Null;$changed=$true}
+if($oldAU.NoAutoRebootWithLoggedOnUsers -ne 1){
+ New-ItemProperty -LiteralPath $au -Name NoAutoRebootWithLoggedOnUsers -Value 1 -PropertyType DWord -Force|Out-Null;$changed=$true
 }
 if($changed){$null=& $native /setactive $scheme;if($LASTEXITCODE -ne 0){throw 'Power plan activation failed'}}
 foreach($s in $settings){
@@ -79,6 +79,6 @@ foreach($s in $settings){
 }
 if(Test-Path 'C:\hiberfil.sys'){throw 'Hibernation file still present'}
 $receipt=[pscustomobject]@{at=[DateTime]::UtcNow.ToString('o');changed=$changed;standbyAllowed=$false;hibernation=$false;
- automaticUpdatesDisabled=$true;manualUpdatesAvailable=$true;hardwareSafetyUnchanged=$true;physicalPowerLossPrevented=$false}
+ automaticUpdatesDisabled=($oldAU.NoAutoUpdate -eq 1);hardwareSafetyUnchanged=$true;physicalPowerLossPrevented=$false}
 $receipt|ConvertTo-Json -Compress|Set-Content -LiteralPath (Join-Path $PSScriptRoot 'power-status.json') -Encoding UTF8
 $receipt|ConvertTo-Json -Compress

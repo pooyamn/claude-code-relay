@@ -43,7 +43,7 @@ internal sealed class ClaudeWorkerHost : IAsyncDisposable
                 if (!Guid.TryParseExact(request.Id, "N", out _)) throw new InvalidDataException("Exact request identity required");
                 object response;
                 try { response = new { request.Id, Status = "ready", Endpoint = await host.Open(request, stop) }; }
-                catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException)
+                catch (Exception error) when (OpenFailure(error))
                 {
                     if (LinuxClaudeRuntime.Session(request.Binding.ThreadId))
                         File.WriteAllText(Root + "\\state\\open-failure-" + request.Binding.ThreadId + ".json",
@@ -212,6 +212,10 @@ internal sealed class ClaudeWorkerHost : IAsyncDisposable
             finally { ResetPipe(pipe.Stream); }
         }
     }
+    // Provider refusal during enrollment belongs to the requested worker.
+    internal static bool OpenFailure(Exception error) => error is NativeRejected or IOException or
+        InvalidDataException or InvalidOperationException or UnauthorizedAccessException;
+
     internal static bool ClientFault(Exception error) => error is IOException or InvalidDataException or
         OperationCanceledException or JsonException or System.ComponentModel.Win32Exception or
         UnauthorizedAccessException or InvalidOperationException or TimeoutException;
