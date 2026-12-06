@@ -43,4 +43,24 @@ Check (-not (Get-TopicReceiptSupersession $id 'telegram/setMyCommands' (Json $me
 Check (-not (Get-TopicReceiptSupersession 'sql-injection' 'native/thread/resume' (Json @{parameters=$params}) $read)) 'Reject nonliteral operation ID'
 Check (-not (Get-TopicReceiptSupersession $id 'native/thread/resume' '{bad' $read)) 'Malformed JSON fails closed'
 Check ((ConvertTo-Json -InputObject ([string[][]]@()) -Depth 100 -Compress) -ceq '[]') 'Empty held-receipt snapshot remains a serializable array'
+
+# One unconfirmed send in a mapped peer is retained. An uncertain model
+# command, unscoped send, or a send to the new destination still fences it.
+$script:effect=@('telegram/sendMessage','{"chat_id":-100123,"message_thread_id":4}','unknown',$id)
+$lookup={param($sql)
+ if($sql -like 'SELECT kind,*'){return ,([string[][]](,[string[]]$script:effect))}
+ if($sql -like 'SELECT topic FROM bindings WHERE chat=-100123 AND topic=4'){return ,([string[][]](,[string[]]@('4')))}
+ return ,([string[][]]@())
+}
+Assert-TopicReceiptScope $lookup -100123 5
+foreach($case in @('target','native','attempting','missing','unbound')){
+ $script:effect=@('telegram/sendMessage','{"chat_id":-100123,"message_thread_id":4}','unknown',$id)
+ switch($case){
+  native {$script:effect[0]='native/turn/start'} attempting {$script:effect[2]='attempting'}
+  missing {$script:effect[1]='{}'} unbound {$script:effect[1]='{"chat_id":-100123,"message_thread_id":6}'}
+ }
+ $target=if($case -eq 'target'){4}else{5}
+ $blocked=$false;try{Assert-TopicReceiptScope $lookup -100123 $target}catch{$blocked=$true}
+ Check $blocked "Must fence $case"
+}
 "Passed $script:checks topic receipt admission checks (inert fixtures; no network, native input or production writes)."

@@ -15,7 +15,7 @@ function Get-TopicReceiptSupersession {
    foreach($name in $allowed|Where-Object {$_ -ne 'excludeTurns'}){if($parameters.$name -isnot [string]){return}}
    $uuid=[Guid]::Empty
    if(-not [Guid]::TryParseExact($parameters.threadId,'D',[ref]$uuid) -or [string]::IsNullOrWhiteSpace($parameters.cwd)){return}
-   $sql="SELECT n.id,n.result FROM operations n JOIN operations o ON o.id='$Operation' WHERE n.rowid>o.rowid AND n.kind='native/thread/resume' AND n.status='confirmed' AND json_extract(n.payload,'$.parameters')=json_extract(o.payload,'$.parameters') ORDER BY n.rowid DESC"
+   $sql="SELECT n.id,n.result FROM operations n JOIN operations o ON o.id='$Operation' WHERE n.rowid>o.rowid AND n.kind='native/thread/resume' AND n.status='confirmed' AND json_extract(n.payload,'$.parameters')=json_extract(o.payload,'$.parameters') AND json_extract(n.result,'$.thread.id')=json_extract(o.payload,'$.parameters.threadId') AND json_extract(n.result,'$.thread.cwd')=json_extract(o.payload,'$.parameters.cwd') AND json_extract(n.result,'$.approvalPolicy')=json_extract(o.payload,'$.parameters.approvalPolicy') ORDER BY n.rowid DESC LIMIT 1"
    $rows=& $Read $sql
    foreach($row in $rows){
     $ack=$row[1]|ConvertFrom-Json
@@ -36,4 +36,19 @@ function Get-TopicReceiptSupersession {
    if($rows.Length -eq 1){return @{operation=$Operation;kind=$Kind;supersededBy=$rows[0][0];reason='identical-later-menu-ack';originalRetained=$true;replayed=$false}}
   }
  }catch{Write-Verbose ("$_ " + $_.ScriptStackTrace);return} # Malformed or unproved evidence is blocking, never a waiver.
+}
+
+function Assert-TopicReceiptScope([scriptblock]$Read,[long]$TargetChat=0,[int]$TargetTopic=0){
+ $pending=& $Read "SELECT id FROM updates WHERE status IN ('received','dispatching','unknown') LIMIT 1"
+ if($pending.Length){throw 'Unsettled incoming delivery; no enrollment'}
+ $rows=& $Read "SELECT kind,payload,status,id FROM operations WHERE status IN ('attempting','unknown') AND kind<>'telegram/editMessageText'"
+ foreach($row in $rows){
+  if($row[2] -eq 'unknown' -and (Get-TopicReceiptSupersession $row[3] $row[0] $row[1] $Read)){continue}
+  if($row[2] -ne 'unknown' -or $row[0] -notin @('telegram/sendMessage','telegram/sendRichMessage','telegram/sendPhoto','telegram/sendDocument')){throw "Unresolved $($row[0]) receipt $($row[3]); enrollment held"}
+  $effect=$row[1]|ConvertFrom-Json
+  $chat=$effect.chat_id;$topic=$effect.message_thread_id
+  if(($chat -isnot [int] -and $chat -isnot [long]) -or $chat -ge 0 -or ($topic -isnot [int] -and $topic -isnot [long]) -or $topic -le 0 -or ($chat -eq $TargetChat -and $topic -eq $TargetTopic)){throw 'Unscoped or target output uncertainty'}
+  $routes=& $Read "SELECT topic FROM bindings WHERE chat=$chat AND topic=$topic"
+  if($routes.Length -ne 1){throw 'No unique binding for retained output'}
+ }
 }

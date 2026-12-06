@@ -53,9 +53,15 @@ if(@($matches).Count){
  if(@($matches).Count -ne 1 -or $matches.Workspace -cne $Workspace -or $matches.Backend -ne $Backend -or ($Mode -eq 'existing' -and $matches.ThreadId -ne $ThreadId)){throw 'Existing topic differs; never repoint or duplicate silently'}
  $status=Get-Content "$root\state\status.json" -Raw -Encoding UTF8|ConvertFrom-Json
  $route=@($status.nativeSessions|Where-Object {$_.binding.ThreadId -eq $matches.ThreadId})
- if((Get-Service KhadangRouter).Status -ne 'Running' -or [DateTimeOffset]$status.at -lt [DateTimeOffset]::UtcNow.AddMinutes(-2) -or $route.Count -ne 1 -or $route[0].held){throw 'Existing binding requires live reconciliation'}
+ if((Get-Service KhadangRouter).Status -ne 'Running' -or [DateTimeOffset]$status.at -lt [DateTimeOffset]::UtcNow.AddMinutes(-2) -or $route.Count -ne 1 -or $route[0].held -or -not $route[0].nativeConnected){throw 'Existing binding requires live reconciliation'}
  PublishCatalog
- @{phase='ready-existing';binding=$matches;link=('https://t.me/c/'+([string]$matches.Chat).Substring(4)+'/'+$matches.Topic);created=$false;modelPromptSent=$false}|ConvertTo-Json -Depth 8 -Compress;return
+ $result=@{phase='ready-existing';binding=$matches;link=('https://t.me/c/'+([string]$matches.Chat).Substring(4)+'/'+$matches.Topic);created=$false;modelPromptSent=$false}
+ $requestDir=Join-Path $native ('topic-request-'+$SourceUpdate)
+ if((Test-Path "$requestDir\allocated-thread.txt") -and [IO.File]::ReadAllText("$requestDir\allocated-thread.txt") -ceq $matches.ThreadId -and (Test-Path "$root\topic-enrollment-$($matches.ThreadId)\live-verified.json") -and -not (Test-Path "$requestDir\result.json")){
+  $f=[IO.File]::Open("$requestDir\result.json",'CreateNew','Write','None')
+  try{$bytes=[Text.Encoding]::UTF8.GetBytes(($result|ConvertTo-Json -Depth 10));$f.Write($bytes,0,$bytes.Length);$f.Flush($true)}finally{$f.Dispose()}
+ }
+ $result|ConvertTo-Json -Depth 8 -Compress;return
 }
 # Fail BEFORE allocation/creation if a restart cannot safely load the ledger.
 if([RouterReceipts]::Read("SELECT key FROM meta WHERE key LIKE 'bubble/%' AND json_array_length(value,'$.pendingAnswers')>256").Length){throw 'Oversized pending answer outbox; no topic/session created'}
@@ -63,20 +69,14 @@ if([RouterReceipts]::Read("SELECT id FROM updates WHERE status IN ('received','d
 $s=Get-Content "$root\state\status.json" -Raw -Encoding UTF8|ConvertFrom-Json
 if((Get-Service KhadangRouter).Status -ne 'Running' -or [DateTimeOffset]$s.at -lt [DateTimeOffset]::UtcNow.AddMinutes(-2)){throw 'Fresh running router required'}
 . (Join-Path $PSScriptRoot 'topic-receipt-admission.ps1')
-foreach($row in [RouterReceipts]::Read("SELECT kind,payload,status,id FROM operations WHERE status IN ('attempting','unknown')")){
- if($row[0] -eq 'telegram/editMessageText'){continue}
- if($row[2] -eq 'unknown' -and (Get-TopicReceiptSupersession $row[3] $row[0] $row[1] {param($sql) ,([RouterReceipts]::Read($sql))})){continue}
- if($row[2] -ne 'unknown' -or $row[0] -notin @('telegram/sendMessage','telegram/sendRichMessage','telegram/sendPhoto','telegram/sendDocument')){throw 'Uncertain native/unclassified effect; no topic/session created'}
- $effect=$row[1]|ConvertFrom-Json
- if($effect.chat_id -ge 0 -or $effect.message_thread_id -le 0 -or [RouterReceipts]::Read("SELECT payload FROM bindings WHERE chat=$([long]$effect.chat_id) AND topic=$([int]$effect.message_thread_id)").Length -ne 1){throw 'Unscoped output uncertainty; no topic/session created'}
-}
+Assert-TopicReceiptScope {param($sql) ,([RouterReceipts]::Read($sql))}
 foreach($row in [RouterReceipts]::Read("SELECT key,value FROM meta WHERE key LIKE 'bubble/%' AND json_extract(value,'$.busy')=1")){
  $bubble=$row[1]|ConvertFrom-Json;$id=$row[0].Substring(7)
  $routeRows=[RouterReceipts]::Read("SELECT payload FROM bindings WHERE json_extract(payload,'$.ThreadId')='$id'")
  if($routeRows.Length -ne 1){throw 'Unbound active session; no effects'};$active=$routeRows[0][0]|ConvertFrom-Json
  if($active.Backend -ne 'codex' -or $active.Runtime -ne 'linux' -or (-not $bubble.held -and -not $bubble.turn)){throw 'Router-owned native work must be quiescent; no effects'}
 }
-if($Backend -eq 'claude' -and $s.unknown){throw 'Claude enrollment requires its existing clean-state gate; no topic/session created'}
+if($Backend -eq 'claude' -and (-not $s.nativeObserverRestartSafe -or @($s.nativeSessions|Where-Object {$_.binding.Backend -eq 'claude' -and -not $_.nativeConnected -and -not $_.held}).Count)){throw 'Native observer or active Claude peer is not restart-ready'}
 $code=(Get-FileHash "$root\bin\KhadangRouter.dll").Hash;$policy=(Get-FileHash "$root\config.json").Hash
 $proof=Get-Content "$root\state\probe.json" -Raw -Encoding UTF8|ConvertFrom-Json
 if(-not $proof.verified -or $proof.routerSha256 -ne $code -or $proof.policySha256 -ne $policy){throw 'Matching native proof required before effects'}
@@ -117,7 +117,11 @@ if($Backend -eq 'codex'){
  if(-not $nativeResult.complete -or $nativeResult.unknownEffects -ne 0 -or $nativeResult.modelsStarted -ne 0 -or $nativeResult.workspace -cne $Workspace){throw 'Native result differs'}
  $ThreadId=$nativeResult.thread
  [IO.File]::WriteAllText("$requestDir\native.json",($nativeResult|ConvertTo-Json -Depth 10),[Text.UTF8Encoding]::new($false))
-}else{$ThreadId=[Guid]::NewGuid().ToString()}
+}else{
+ $null=& 'C:\Windows\System32\wsl.exe' -d Ubuntu-24.04 -u pou --exec /usr/bin/mkdir -m 700 -p -- $Workspace
+ if($LASTEXITCODE -ne 0){throw 'Claude workspace preparation failed; no topic created'}
+ $ThreadId=[Guid]::NewGuid().ToString()
+}
 [IO.File]::WriteAllText("$requestDir\allocated-thread.txt",$ThreadId,[Text.UTF8Encoding]::new($false))
 $null=InvokeHelper 'create-codex-topic.ps1' @{ThreadId=$ThreadId;Name=$Name;ChatId=$source.Chat}
 if($Backend -eq 'codex'){
@@ -133,7 +137,7 @@ if($Backend -eq 'codex'){
   }
   if($phase -eq 'verify'){
    $deadline=[DateTimeOffset]::UtcNow.AddSeconds(55)
-   do{$observed=Get-Content "$root\state\status.json" -Raw -Encoding UTF8|ConvertFrom-Json;if([DateTimeOffset]$observed.at -gt $activation -and @($observed.bindings|Where-Object ThreadId -eq $ThreadId).Count -eq 1){break};Start-Sleep -Milliseconds 500}while([DateTimeOffset]::UtcNow -lt $deadline)
+   do{$observed=Get-Content "$root\state\status.json" -Raw -Encoding UTF8|ConvertFrom-Json;if([DateTimeOffset]$observed.at -gt $activation -and @($observed.nativeSessions|Where-Object {$_.binding.ThreadId -eq $ThreadId -and $_.nativeConnected -and $_.ready -and -not $_.held}).Count -eq 1 -and -not @($observed.nativeSessions|Where-Object {$_.binding.Backend -eq 'claude' -and -not $_.nativeConnected -and -not $_.held}).Count){break};Start-Sleep -Milliseconds 500}while([DateTimeOffset]::UtcNow -lt $deadline)
   }
   if($phase -eq 'activate'){$activation=[DateTimeOffset]::UtcNow}
   $null=InvokeHelper 'enroll-fresh-claude-topic.ps1' ($settings+@{Phase=$phase})

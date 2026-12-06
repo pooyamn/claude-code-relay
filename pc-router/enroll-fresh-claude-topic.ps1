@@ -40,12 +40,14 @@ function ReadState {
 function Stopped {
  if((Get-Service KhadangRouter).Status.ToString() -ne 'Stopped' -or (Get-ScheduledTask Oracova-KhadangStartup).State.ToString() -ne 'Disabled'){throw 'Stopped router and fenced watchdog required'}
 }
+. (Join-Path $PSScriptRoot 'topic-receipt-admission.ps1')
 function Safe($s){
- if($s.status.unknown -or @($s.status.nativeSessions|Where-Object {$_.binding.Backend -eq 'claude' -and -not $_.claudeConnected}).Count){throw 'Connected native sessions and no uncertain input required'}
+ if(-not $s.status.nativeObserverRestartSafe -or @($s.status.nativeSessions|Where-Object {$_.binding.Backend -eq 'claude' -and -not $_.nativeConnected -and -not $_.held}).Count){throw 'Fresh restart-ready observer and available non-held peers required'}
  foreach($m in @($s.metadata|Where-Object key -like 'bubble/*')){
-  $b=$m.value;$route=@($s.bindings|Where-Object ThreadId -eq $m.key.Substring(7))
-  if($route.Count -ne 1 -or $b.sendUnknown -or @($b.pendingResponses).Count -or @($b.pendingAnswers).Count){throw 'Uncertain or pending response; preserve'}
-  if($b.busy -and ($route[0].Runtime -ne 'linux' -or $route[0].Backend -ne 'codex' -or $b.held -or -not $b.turn)){throw 'Router-owned native work must be idle; independent Codex needs exact turn'}
+  $b=$m.value
+  if(-not $b.busy){continue}
+  $route=@($s.bindings|Where-Object ThreadId -eq $m.key.Substring(7))
+  if($route.Count -ne 1 -or $route[0].Runtime -ne 'linux' -or $route[0].Backend -ne 'codex' -or (-not $b.held -and -not $b.turn)){throw 'Active native work lacks independent custody'}
  }
 }
 if((Get-FileHash "$root\bin\KhadangRouter.dll").Hash -ne $ExpectedCode){throw 'Reviewed router code changed'}
@@ -64,12 +66,14 @@ if($Phase -eq 'fence'){
  $binding=[ordered]@{Chat=$created.chat;Topic=$created.topic;Name=$created.name;Workspace=$Workspace;ThreadId=$ThreadId;Backend='claude';Runtime='linux'}
  New-Item -ItemType Directory $release|Out-Null;Protect $release $true
  SaveNew "$release\plan.json" @{binding=$binding;source=$source[0];code=$ExpectedCode;policy=$ExpectedPolicy;count=@($s.bindings).Count;nativeLinuxPid=$s.status.nativeLinuxPid;package=$p.LinuxClaude.PackageRoot;
+  heldClaude=@($s.status.nativeSessions|Where-Object {$_.binding.Backend -eq 'claude' -and $_.held}|ForEach-Object {$_.binding.ThreadId});
   inputs=@($s.receipts|Where-Object kind -in @('native/turn/start','native/turn/steer','claude/user/send-now','claude/control/answer'));at=[DateTimeOffset]::UtcNow.ToString('o')}
- SaveNew "$release\previous-watchdog.json" @{enabled=((Get-ScheduledTask Oracova-KhadangStartup).State.ToString() -ne 'Disabled')}
+ SaveNew "$release\previous-watchdog.json" @{enabled=((Get-ScheduledTask Oracova-KhadangStartup).State.ToString() -ne 'Disabled');watchdogEnabled=((Get-ScheduledTask Oracova-KhadangWatchdog).State.ToString() -ne 'Disabled')}
  Copy-Item "$root\config.json" "$release\previous-config.json";Copy-Item "$root\state\probe.json" "$release\previous-probe.json"
  SaveNew "$release\previous-service.json" (Get-CimInstance Win32_Service -Filter "Name='KhadangRouter'"|Select-Object PathName,StartMode)
  SaveNew "$release\previous-bindings.json" $s.bindings
  [IO.File]::WriteAllText("$release\startup-before.xml",(Export-ScheduledTask Oracova-KhadangStartup),[Text.UTF8Encoding]::new($false))
+ Disable-ScheduledTask Oracova-KhadangWatchdog|Out-Null;Stop-ScheduledTask Oracova-KhadangWatchdog
  Disable-ScheduledTask Oracova-KhadangStartup|Out-Null;Stop-ScheduledTask Oracova-KhadangStartup
  try{Stop-Service KhadangRouter}catch{(Get-Service KhadangRouter).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(20))}
  (Get-Service KhadangRouter).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(20));Stopped
@@ -89,16 +93,18 @@ if($Phase -eq 'stage'){
  $exclusive=[IO.File]::Open("$root\state\exclusive.lock",'Open','ReadWrite','None');$db=$null;$tx=$false;$written=$false
  try{
   $db=[PcbaRegistry]::new()
-  if([int]$db.Read("SELECT (SELECT COUNT(*) FROM operations WHERE status IN ('attempting','unknown') AND kind NOT LIKE 'telegram/edit%')+(SELECT COUNT(*) FROM updates WHERE status IN ('dispatching','unknown','received'))")[0][0]){throw 'Uncertain native/initial delivery; preserve'}
+  Assert-TopicReceiptScope {param($sql) ,($db.Read($sql))} $binding.Chat $binding.Topic
   $prior=$db.Read('SELECT payload FROM bindings ORDER BY chat,topic')
   if($prior.Length -ne $plan.count -or $db.Read("SELECT payload FROM bindings WHERE json_extract(payload,'$.ThreadId')='$ThreadId' OR (chat=$($binding.Chat) AND topic=$($binding.Topic))").Length){throw 'Registry changed or already enrolled'}
-  $unrelated=$db.UnrelatedDigest();$null=$db.Read("VACUUM INTO '$release\previous-router.db'")
+  $null=$db.Read("VACUUM INTO '$release\previous-router.db'")
   Protect "$release\previous-router.db" $false
   $null=$db.Read('BEGIN IMMEDIATE');$tx=$true
+  if($db.Read("SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='bindings'").Length){throw 'Unexpected binding triggers'}
+  $changes=[int64]$db.Read('SELECT total_changes()')[0][0]
   $json=$binding|ConvertTo-Json -Depth 8 -Compress;$hex=([BitConverter]::ToString([Text.Encoding]::UTF8.GetBytes($json))).Replace('-','')
   $null=$db.Read("INSERT INTO bindings(chat,topic,payload) VALUES($($binding.Chat),$($binding.Topic),CAST(X'$hex' AS TEXT))")
   $retained=$db.Read("SELECT payload FROM bindings WHERE NOT(chat=$($binding.Chat) AND topic=$($binding.Topic)) ORDER BY chat,topic")
-  if($db.UnrelatedDigest() -ne $unrelated -or ($retained|ConvertTo-Json -Compress) -cne ($prior|ConvertTo-Json -Compress)){throw 'Existing registry or ledger changed'}
+  if([int64]$db.Read('SELECT total_changes()')[0][0] -ne ($changes+1) -or ($retained|ConvertTo-Json -Compress) -cne ($prior|ConvertTo-Json -Compress)){throw 'Existing registry or ledger changed'}
   $checkpoint="$($plan.package)\handoff-$ThreadId.json"
   SaveNew $checkpoint @{schema='ccrelay.personal_claude_start.v1';session_id=$ThreadId;workspace=$Workspace;source_writer='owner_switch';uncertain_actions=@();history=$null;profile='/Users/pouya/.claude'}
   Protect $checkpoint $false $true
@@ -110,7 +116,7 @@ if($Phase -eq 'stage'){
   if((Get-FileHash "$root\config.json").Hash -ne $ExpectedPolicy){throw 'Live policy changed'}
   [IO.File]::WriteAllText("$root\config.json",($p|ConvertTo-Json -Depth 100),[Text.UTF8Encoding]::new($false));$written=$true
   $null=$db.Read('COMMIT');$tx=$false
-  SaveNew "$release\staged.json" @{policy=(Get-FileHash "$root\config.json").Hash;checkpoint=$cp;at=[DateTimeOffset]::UtcNow.ToString('o');existingPayloadsPreserved=$true;unrelatedLedgerSha256=$unrelated}
+  SaveNew "$release\staged.json" @{policy=(Get-FileHash "$root\config.json").Hash;checkpoint=$cp;at=[DateTimeOffset]::UtcNow.ToString('o');existingPayloadsPreserved=$true;rowsChanged=1}
  }catch{if($tx){$null=$db.Read('ROLLBACK');if($written){Copy-Item "$release\previous-config.json" "$root\config.json"}};throw}finally{if($db){$db.Dispose()};$exclusive.Dispose()}
  @{phase='staged';modelPromptSent=$false}|ConvertTo-Json -Compress;return
 }
@@ -142,10 +148,13 @@ if($Phase -eq 'activate'){
  $saved=Get-Content "$release\previous-service.json" -Raw|ConvertFrom-Json
  $r=Invoke-CimMethod -InputObject (Get-CimInstance Win32_Service -Filter "Name='KhadangRouter'") -MethodName Change -Arguments @{PathName=$saved.PathName;StartMode=$(if($saved.StartMode -eq 'Auto'){'Automatic'}else{'Manual'})}
  if($r.ReturnValue -ne 0){throw 'Normal service restore failed'};Start-Service KhadangRouter
+ $tasks=Get-Content "$release\previous-watchdog.json" -Raw|ConvertFrom-Json
+if($tasks.watchdogEnabled){Enable-ScheduledTask Oracova-KhadangWatchdog|Out-Null}
+if($tasks.enabled){Enable-ScheduledTask Oracova-KhadangStartup|Out-Null}
  @{phase='activation-started';sharedDaemonRestarted=$false;modelPromptSent=$false}|ConvertTo-Json -Compress;return
 }
 $s=ReadState
-if($s.service -ne 'Running' -or [DateTimeOffset]$s.status.at -le [DateTimeOffset]$staged.at -or $s.status.unknown -or
+if($s.service -ne 'Running' -or [DateTimeOffset]$s.status.at -le [DateTimeOffset]$staged.at -or
  @($s.bindings).Count -ne ($plan.count+1) -or @($s.status.nativeSessions).Count -ne ($plan.count+1) -or $s.status.nativeLinuxPid -ne $plan.nativeLinuxPid){throw 'Fresh full registry and unchanged shared daemon required'}
 $oldBindings=Get-Content "$release\previous-bindings.json" -Raw -Encoding UTF8|ConvertFrom-Json
 # Historical payloads may omit Binding's native Windows defaults. Preserve
@@ -178,12 +187,11 @@ if($ownerChanged){
 $bubble=@($s.metadata|Where-Object key -eq "bubble/$($current[0].ThreadId)")
 if($bubble.Count -ne 1 -or $bubble[0].value.held -or $bubble[0].value.sendUnknown -or
  (-not $AllowOwnerActivity -and ($bubble[0].value.busy -or $bubble[0].value.status -ne 'Ready')) -or
- ($current[0].Backend -eq 'claude' -and -not $new[0].claudeConnected) -or
- @($s.status.nativeSessions|Where-Object {$_.binding.Backend -eq 'claude' -and -not $_.claudeConnected}).Count){throw 'Exact new topic is held or disconnected'}
+ ($current[0].Backend -eq 'claude' -and -not $new[0].nativeConnected) -or
+ @($s.status.nativeSessions|Where-Object {$_.binding.Backend -eq 'claude' -and -not $_.nativeConnected -and $_.binding.ThreadId -notin @($plan.heldClaude)}).Count){throw 'Exact new topic is held or disconnected'}
 $inputs=@($s.receipts|Where-Object kind -in @('native/turn/start','native/turn/steer','claude/user/send-now','claude/control/answer'))
 $inputChanged=($inputs|ConvertTo-Json -Depth 8 -Compress) -cne ($plan.inputs|ConvertTo-Json -Depth 8 -Compress)
 if($inputChanged -and -not $AllowOwnerActivity){throw 'Model input after activation; inspect owner activity without replay'}
-if((Get-Content "$release\previous-watchdog.json" -Raw|ConvertFrom-Json).enabled){Enable-ScheduledTask Oracova-KhadangStartup|Out-Null}
 SaveNew "$release\live-verified.json" @{binding=$current[0];initialBinding=$binding;existingRoutesPreserved=$true;sharedDaemonUnchanged=$true;
  ownerSwitchPreserved=$ownerChanged;nativeInputsChangedAfterActivation=$inputChanged;noInputSentByEnrollment=$true;startupRestored=$true;phoneRoundTripVerified=$false;at=[DateTimeOffset]::UtcNow.ToString('o')}
 Get-Content "$release\live-verified.json" -Raw
