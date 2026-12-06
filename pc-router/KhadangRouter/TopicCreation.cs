@@ -6,6 +6,23 @@ namespace KhadangRouter;
 
 public sealed record TopicCreateRequest(string Name, string? Model)
 {
+    // An unqualified title inherits the source backend. Explicit /topic and
+    // the older "Using codex" form retain their existing Codex semantics.
+    public static bool TryParse(string text, string bot, string sourceBackend, out TopicCreateRequest? request)
+    {
+        if (TryParse(text, bot, out request)) return true;
+        if (sourceBackend != "codex") return false;
+        var match = Regex.Match(text.Trim(), @"\A(?:make|create) (?:a )?new topic (?<name>[\p{L}\p{N}][\p{L}\p{N} -]{0,127})\z",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        if (!match.Success) return false;
+        var title = match.Groups["name"].Value;
+        if (title.Contains("--", StringComparison.Ordinal) || Regex.IsMatch(title, @"\b(?:using|with|then|and|in|called|named|claude|codex|model)\b",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) return false;
+        request = new(title, null);
+        if (request.Slug.Length > 0) return true;
+        request = null;
+        return false;
+    }
     public static bool TryParse(string text, string bot, out TopicCreateRequest? request)
     {
         request = null;
@@ -79,6 +96,13 @@ public sealed class TopicProvisioner(RouterPolicy policy, Ledger ledger, IBot bo
             }
             var existing = ledger.Bindings(); policy.ValidateBindings(existing);
             if (!existing.Contains(source)) throw new InvalidDataException("Source binding changed");
+            // A new Telegram update can repeat the same name after a lost
+            // create acknowledgment. Keep the original request authoritative.
+            if (ledger.Query("SELECT key FROM meta WHERE key LIKE 'topic-create/%' AND json_extract(value,'$.workspace')=? " +
+                    "AND json_extract(value,'$.phase') IN ('starting-native','checkpointing','naming-native','reading-native'," +
+                    "'verifying-checkpoint','creating-topic','topic-created','publishing-catalog','registering-remote','verifying-remote-list') LIMIT 1",
+                    workspace).Count != 0)
+                throw new InvalidOperationException("Earlier provisioning of this workspace requires reconciliation");
             var matches = existing.Where(b => b.Chat == address.Chat && b.Name == request.Name).ToArray();
             if (matches.Length > 0)
             {
@@ -105,21 +129,23 @@ public sealed class TopicProvisioner(RouterPolicy policy, Ledger ledger, IBot bo
                 rights.GetProperty("status").GetString() != "administrator" || !rights.GetProperty("can_manage_topics").GetBoolean())
                 throw new InvalidDataException("Exact forum and Manage Topics required");
             var models = (await modelsTask).GetProperty("data").EnumerateArray().ToArray();
-            var selected = request.Model == null ? models.FirstOrDefault(m => m.TryGetProperty("isDefault", out var d) && d.ValueKind == JsonValueKind.True) :
-                models.FirstOrDefault(m => m.GetProperty("model").GetString() == request.Model || m.GetProperty("id").GetString() == request.Model);
-            if (selected.ValueKind == JsonValueKind.Undefined || selected.TryGetProperty("hidden", out var hidden) && hidden.ValueKind == JsonValueKind.True)
+            var available = models.Where(m => !m.TryGetProperty("hidden", out var hidden) || hidden.ValueKind != JsonValueKind.True).ToArray();
+            var selected = available.FirstOrDefault(m => m.GetProperty("model").GetString() == request.Model || m.GetProperty("id").GetString() == request.Model);
+            if (request.Model != null && selected.ValueKind == JsonValueKind.Undefined)
                 throw new InvalidDataException("Requested model absent from the live native catalog");
-            var selectedModel = selected.GetProperty("model").GetString()!;
+            var requestedModel = request.Model == null ? null : selected.GetProperty("model").GetString();
             timings["preflight"] = watch.Elapsed.TotalMilliseconds - before;
             var prepared = await Native("workspace", "ccrelay/workspace/prepare", new { workspace });
             if (prepared.GetProperty("workspace").GetString() != workspace || prepared.GetProperty("uid").GetInt32() != 1000 ||
                 !prepared.GetProperty("credentialDenied").GetBoolean()) throw new InvalidDataException("Limited-owner workspace attestation required");
-            var started = await Native("starting-native", "thread/start", new { cwd = workspace, model = selectedModel,
-                approvalPolicy = policy.NativeApprovalPolicy, approvalsReviewer = "user", permissions = policy.NativePermissionProfile,
-                allowProviderModelFallback = false });
+            var parameters = new Dictionary<string, object> { ["cwd"] = workspace, ["approvalPolicy"] = policy.NativeApprovalPolicy,
+                ["approvalsReviewer"] = "user", ["permissions"] = policy.NativePermissionProfile, ["allowProviderModelFallback"] = false };
+            if (requestedModel != null) parameters["model"] = requestedModel;
+            var started = await Native("starting-native", "thread/start", parameters);
+            var selectedModel = started.GetProperty("model").GetString() ?? throw new InvalidDataException("Missing native model");
             thread = started.GetProperty("thread").GetProperty("id").GetString();
             if (!Guid.TryParseExact(thread, "D", out _) || started.GetProperty("cwd").GetString() != workspace ||
-                started.GetProperty("model").GetString() != selectedModel || started.GetProperty("approvalPolicy").GetString() != policy.NativeApprovalPolicy)
+                (requestedModel != null && requestedModel != selectedModel) || !available.Any(m => m.GetProperty("model").GetString() == selectedModel) || started.GetProperty("approvalPolicy").GetString() != policy.NativeApprovalPolicy)
                 throw new InvalidDataException("Fresh native identity/model/permissions mismatch");
             var checkpoint = "[Enrollment checkpoint; not a request to start work.] Owner requested a fresh Codex session for " + request.Name +
                 " in forum " + address.Chat + ". Workspace: " + workspace + ". Wait for the next human input. Do not start project work or a goal.";

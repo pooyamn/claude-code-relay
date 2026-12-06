@@ -245,6 +245,7 @@ public sealed partial class Router(RouterPolicy policy, Ledger ledger, IBot tele
                     .Select(s => ReconcileCodexSafely(s, stop)));
                 nextReconcile = DateTimeOffset.UtcNow.AddSeconds(30);
             }
+            await ReadRetainedTopicRequest(stop);
             await ReadControllerHandoffs(stop);
             await Task.Delay(HeartbeatInterval, stop);
         }
@@ -342,32 +343,13 @@ public sealed partial class Router(RouterPolicy policy, Ledger ledger, IBot tele
                 .Any(key => message.TryGetProperty(key, out _))) receiptTyping.Observe(address, stop);
             if (message.TryGetProperty("text", out var topicText) && topicText.ValueKind == JsonValueKind.String &&
                 !new[] { "photo", "document", "audio", "video", "voice", "animation", "sticker", "video_note", "media_group_id" }.Any(key => message.TryGetProperty(key, out _)) &&
-                TopicCreateRequest.TryParse(topicText.GetString()!, policy.BotUsername, out var topicRequest))
+                TopicCreateRequest.TryParse(topicText.GetString()!, policy.BotUsername, session.Binding.Backend, out var topicRequest))
             {
                 if (!policy.OwnerMessage(message) || linuxRpc == null)
                 { ledger.Finish(updateId, "denied"); return; }
                 target = null; // A provisioning failure must not hold the source conversation.
-                TopicProvisioner provisioner;
-                lock (topicProvisionerGate) provisioner = topicProvisioner ??= new TopicProvisioner(policy, ledger, telegram, linuxRpc, (binding, _) => {
-                    policy.ValidateBindings(ledger.Bindings().Append(binding).ToArray());
-                    if (sessions.ContainsKey(binding.Address) || sessions.Values.Any(s => s.Binding.ThreadId == binding.ThreadId))
-                        throw new InvalidDataException("Duplicate live binding; no repoint");
-                    ledger.Bind(binding);
-                    if (!sessions.TryAdd(binding.Address, new Session(binding, linuxRpc)))
-                        throw new InvalidDataException("Live topic registration collision");
-                    RequestStatus(); return Task.CompletedTask;
-                });
                 TopicCreateResult created;
-                await starts.WaitAsync(stop);
-                try
-                {
-                    if (sessions.Values.Count(s => s.Busy || s.Initializing) >= policy.MaximumSessions)
-                        throw new InvalidOperationException("Active session cap reached; topic request retained without creation");
-                    var wait = lastStart.AddSeconds(policy.StartSpacingSeconds) - DateTimeOffset.UtcNow;
-                    if (wait > TimeSpan.Zero) await Task.Delay(wait, stop);
-                    created = await provisioner.Create(updateId, message, session.Binding, topicRequest!, stop);
-                    if (created.Phase == "ready") lastStart = DateTimeOffset.UtcNow;
-                }
+                try { created = await ProvisionTopic(updateId, message, session.Binding, topicRequest!, stop); }
                 catch (Exception error) when (error is not OperationCanceledException)
                 {
                     ledger.Finish(updateId, "topic-held-no-replay");
@@ -377,7 +359,6 @@ public sealed partial class Router(RouterPolicy policy, Ledger ledger, IBot tele
                         "). Request " + updateId + " is retained; no uncertain creation was retried. Existing topics were not restarted or repointed.", stop);
                     return;
                 }
-                finally { starts.Release(); }
                 ledger.Finish(updateId, "topic-ready");
                 await telegram.Send(address.Chat, address.Topic, created.Binding.Name + " ready · Codex " + created.Model +
                     " · " + (created.ElapsedMs / 1000).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + "s\n" + created.Link, stop);

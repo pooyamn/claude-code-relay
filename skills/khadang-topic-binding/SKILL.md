@@ -13,14 +13,15 @@ uses /Users/pouya/.openclaw/workspace/<topic-slug>. Never fork/repoint the sourc
 
 ## Direct Telegram Codex fast path
 
-The owner can send `/topic Motorcontrol Plant --model sol6.1` in a bound forum
-topic. The running bridge handles this directly: same forum, fresh Codex session,
-explicit model, owner-side folder preparation, durable checkpoint, one Telegram
-creation and hot binding. No agent planning turn, SSH, service restart, or
-reconnection of other sessions is needed. The exact quoted English form
-`Make a new topic “Motorcontrol Plant” Using codex , sol6.1 model` also matches.
-Other wording/backends continue through the controller workflow below; do not
-pretend that an agent message is the owner's `/topic` command.
+In a Codex forum topic, the owner's **Make a new topic TITLE** or **Create a new topic TITLE** uses the live router, even while another topic is working. The title can contain spaces. The bridge verifies the original Telegram sender, creates one topic in that forum, publishes its binding, and checks native list visibility. A short plain title such as `resume` is a topic name. The owner can also use `/topic TITLE --model sol6.1` or the explicit quoted `Using codex` form.
+
+If the controller receives a plain creation request as a conversation turn, use the original Telegram update ID and source native thread with the installed helper:
+
+```powershell
+& 'C:\ProgramData\OracovaNativeRemote\complete-retained-topic.ps1' -SourceUpdate $originalUpdate -SourceThreadId $sourceThread
+```
+
+The helper submits the original update for topic creation only and reads its receipt. The router derives the title, source forum and owner from its ledger. Use this path for an eligible request already delivered to an agent. A busy peer can continue working. If creation is uncertain, inspect the same request and binding. Never replay it through a different creation workflow. Requests specifying Claude, existing-session enrollment, or a special workspace use the controller workflow below.
 
 Healthy-path target is about 10 seconds, not a guarantee during capacity,
 transport or permission failures. Report actual elapsed time/phase receipts.

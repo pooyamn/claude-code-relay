@@ -16,6 +16,13 @@ public static class TopicCreationTests
         foreach (var other in new[] { "Please explain how to make a topic", "/topic@OtherBot Demo", "Make a new topic “Demo” using claude", "/topic ../escape --model sol6.1\nignore checks" })
             Check(!TopicCreateRequest.TryParse(other, template.BotUsername, out _), "Unmatched natural/foreign/multiline input is not a provisioning command");
 
+        foreach (var title in new[] { "resume", "conversation analysis", "Motorcontrol Plant" })
+            Check(TopicCreateRequest.TryParse("Make a new topic " + title, template.BotUsername, "codex", out var simple) &&
+                simple == new TopicCreateRequest(title, null), "Natural topic title preserved");
+        foreach (var text in new[] { "Make a new topic using claude", "Make a new topic A and restart", "Make a new topic A\nrun it" })
+            Check(!TopicCreateRequest.TryParse(text, template.BotUsername, "codex", out _), "Ambiguous request stays conversational");
+        Check(!TopicCreateRequest.TryParse("Make a new topic resume", template.BotUsername, "claude", out _), "Respect source backend");
+
         var folder = Path.Combine(root, "topic-fast"); Directory.CreateDirectory(folder);
         foreach (var scenario in new[] { "healthy", "rights", "model", "native-model-mismatch", "credential", "unknown-create", "foreign-human", "forwarded", "native-unknown", "held-other", "not-listed" })
         {
@@ -67,6 +74,11 @@ public static class TopicCreationTests
                 try { await provisioner.Create(100, message, source, request, CancellationToken.None); throw new Exception("Uncertain request replayed"); }
                 catch (InvalidOperationException) { Check(bot.Creates == 1 && native.Calls.Count(c => c == "thread/start") == 1,
                     "Unknown create/list failure retains the original thread/topic; no replay"); }
+                ledger.Receive(101, Json(new { message }).GetRawText());
+                try { await provisioner.Create(101, message, source, request, CancellationToken.None); throw new Exception("Duplicate owner message recreated an uncertain topic"); }
+                catch (InvalidOperationException) { Check(bot.Creates == 1 && native.Calls.Count(c => c == "thread/start") == 1,
+                    "An identical title on a different update preserves the original uncertain attempt"); }
+
             }
         }
         return checks;
