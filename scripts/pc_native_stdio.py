@@ -23,9 +23,9 @@ from relay_core.native_rpc import IOTimedOut, JSONLChannel
 from relay_core.native_ws import UnixWSChannel
 
 OWNER = Path('/Users/pouya')
-BINARY = OWNER / '.local/share/pc-migration-native/codex-0.169.0/package/vendor/x86_64-unknown-linux-musl/bin/codex'
-MANAGED_BINARY = OWNER / '.codex/packages/app-server-daemon/releases/0.169.0-x86_64-unknown-linux-musl/bin/codex'
-BINARY_SHA256 = 'b452ca20f838a8855a88a41050ee4a694033fff4ea3ecdad5633e6e0e8d13f2b'
+BINARY = OWNER / '.local/share/pc-migration-native/codex-0.177.3/package/vendor/x86_64-unknown-linux-musl/bin/codex'
+MANAGED_BINARY = OWNER / '.codex/packages/app-server-daemon/releases/0.177.3-x86_64-unknown-linux-musl/bin/codex'
+BINARY_SHA256 = '09896056e5ecc23fa753f5bc300cdde6bf0226f5d09aa2fe9f3e7271bfc72d5e'
 SOCKET = OWNER / '.codex/app-server-control/app-server-control.sock'
 MAX_FRAME = 2_097_152
 DAEMON_DIRECTORY = Path('/tmp/codex-daemon-1000')
