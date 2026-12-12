@@ -474,6 +474,7 @@ def quiescent_history(source, session, workspace, *, initially_terminal=False, r
     primary_seen = False
     batch_receipts = set()
     tool_origins = {}
+    stop_requests = {}
     absorbed, background, finished = {}, {}, {}
     def task_notification(text, origin):
         if type(text) is not str or not text.startswith('<task-notification>') or \
@@ -486,7 +487,13 @@ def quiescent_history(source, session, workspace, *, initially_terminal=False, r
             values = re.findall('<' + name + r'>([^<]+)</' + name + '>', text)
             if len(values) != 1: raise Denied('Ambiguous background-task metadata')
             return values[0]
-        task, tool, status = tag('task-id'), tag('tool-use-id'), tag('status')
+        task, status = tag('task-id'), tag('status')
+        if '<tool-use-id' not in text and task in finished and finished[task][1] == status and \
+                tool_origins.get(background.get(task), (None,))[0] == 'Agent':
+            # A completed child can publish follow-up status without its original tool ID.
+            # This confirms no new work. SendMessage invalidates finished on resumption.
+            return
+        tool = tag('tool-use-id')
         if background.get(task) != tool or status not in ('completed', 'failed', 'killed') or \
                 task in finished and finished[task] != (tool, status):
             raise Denied('Unmatched or unfinished background task')
@@ -539,6 +546,18 @@ def quiescent_history(source, session, workspace, *, initially_terminal=False, r
                         all(type(v) is str and v.startswith('<task-notification>') for v in [head, *queued[:-1]]) and
                         len(set(queued)) == len(queued) and head not in queued):
                     dequeued_notice = head
+            elif operation == 'remove' and row.get('reason') == 'delivered_to_agent':
+                # Claude routes a child task notification off the parent queue.
+                # This receipt consumes only the exact queued notice, never a parent task.
+                content = row.get('content')
+                if batch_receipts or type(content) is not str or not content.startswith('<task-notification>') or \
+                        not content.endswith('</task-notification>') or queued != [content] or \
+                        set(row) != {'type', 'operation', 'reason', 'timestamp', 'sessionId', 'content'} or \
+                        len(re.findall(r'<task-id>[A-Za-z0-9_-]+</task-id>', content)) != 1 or \
+                        len(re.findall(r'<tool-use-id>[A-Za-z0-9_-]+</tool-use-id>', content)) != 1 or \
+                        any('<task-id>' + task + '</task-id>' in content for task in background):
+                    raise Denied('Unmatched delegated task notification')
+                queued.pop()
             elif operation == 'remove':
                 # Native 2.1.288 records a steered message absorbed by the
                 # active turn as remove, not dequeue. Accept only that known
@@ -599,6 +618,8 @@ def quiescent_history(source, session, workspace, *, initially_terminal=False, r
                         raise Denied('Unmatched native tool history')
                     tools.add(identity)
                     tool_origins[identity] = (block.get('name'), row.get('uuid'))
+                    if block.get('name') == 'TaskStop' and type(block.get('input')) is dict:
+                        stop_requests[identity] = block['input'].get('task_id')
                     if block.get('name') == 'SendMessage' and type(block.get('input')) is dict:
                         receiver = block['input'].get('to')
                         if type(receiver) is str and receiver in background:
@@ -608,6 +629,14 @@ def quiescent_history(source, session, workspace, *, initially_terminal=False, r
                     if kind != 'user' or identity not in tools: raise Denied('Unmatched native tool result')
                     tools.remove(identity)
                     native_result = row.get('toolUseResult')
+                    target = stop_requests.pop(identity, None)
+                    if type(target) is str and target in background and tool_origins[background[target]][0] == 'Bash' and \
+                            type(native_result) is dict and native_result.get('task_type') == 'local_bash' and \
+                            native_result.get('task_id') == target and type(native_result.get('message')) is str and \
+                            native_result['message'].startswith('Successfully stopped task: ' + target + ' (') and \
+                            not block.get('is_error') and row.get('sourceToolAssistantUUID') == tool_origins[identity][1] and \
+                            tool_origins[identity][1] and len(blocks) == 1:
+                        finished[target] = (background[target], 'killed')
                     if tool_origins[identity][0] == 'Agent' and type(native_result) is dict and \
                             (native_result.get('isAsync') is True or native_result.get('status') == 'async_launched'):
                         task = native_result.get('agentId')

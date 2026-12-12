@@ -312,6 +312,10 @@ class PcClaudeStdioTests(unittest.TestCase):
             'message': {'role': 'user', 'content': text}}
         final = {'type': 'assistant', 'message': {'role': 'assistant', 'content': [], 'stop_reason': 'end_turn'}}
         bridge.quiescent_history(self.history(use, result, note, final), SESSION, WORKSPACE)
+        followup = {**note, 'message': {'role': 'user', 'content': text.replace('<tool-use-id>tool-agent</tool-use-id>', '')}}
+        bridge.quiescent_history(self.history(use, result, note, followup, final), SESSION, WORKSPACE)
+        with self.assertRaises(Denied):
+            bridge.quiescent_history(self.history(use, result, followup, final), SESSION, WORKSPACE)
         for bad in ({**result, 'sourceToolAssistantUUID': 'foreign'},
                     {**result, 'toolUseResult': {**result['toolUseResult'], 'isAsync': False}},
                     {**result, 'toolUseResult': {**result['toolUseResult'], 'agentId': 'other'}},
@@ -328,6 +332,39 @@ class PcClaudeStdioTests(unittest.TestCase):
         with self.assertRaises(Denied):
             bridge.quiescent_history(self.history(use, result, note, resume, sent, final), SESSION, WORKSPACE)
         bridge.quiescent_history(self.history(use, result, note, resume, sent, note, final), SESSION, WORKSPACE)
+
+    def test_stop_requires_correlated_successful_bash_receipt(self):
+        def use(name, uid, params):
+            return {'type': 'assistant', 'uuid': uid, 'message': {'role': 'assistant', 'content': [
+                {'type': 'tool_use', 'name': name, 'id': uid, 'input': params}]}}
+        def result(uid, text, metadata):
+            return {'type': 'user', 'sourceToolAssistantUUID': uid, 'toolUseResult': metadata,
+                    'message': {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': uid, 'content': text}]}}
+        start = use('Bash', 'b', {})
+        running = result('b', 'Command running in background with ID: abc', {})
+        stop = use('TaskStop', 's', {'task_id': 'abc'})
+        ack = result('s', 'ok', {'task_type': 'local_bash', 'task_id': 'abc', 'message': 'Successfully stopped task: abc (cmd)'})
+        final = {'type': 'assistant', 'message': {'role': 'assistant', 'content': [], 'stop_reason': 'end_turn'}}
+        bridge.quiescent_history(self.history(start, running, stop, ack, final), SESSION, WORKSPACE)
+        for bad in ({**ack, 'sourceToolAssistantUUID': 'wrong'},
+                    {**ack, 'toolUseResult': {**ack['toolUseResult'], 'task_id': 'other'}},
+                    {**ack, 'toolUseResult': {**ack['toolUseResult'], 'message': 'Could not stop'}}):
+            with self.assertRaises(Denied):
+                bridge.quiescent_history(self.history(start, running, stop, bad, final), SESSION, WORKSPACE)
+
+    def test_delegated_task_notice_consumes_only_its_exact_pending_entry(self):
+        notice = '<task-notification><task-id>child1</task-id><tool-use-id>child-tool</tool-use-id></task-notification>'
+        enqueue = {'type': 'queue-operation', 'operation': 'enqueue', 'content': notice}
+        remove = {**enqueue, 'operation': 'remove', 'reason': 'delivered_to_agent', 'timestamp': '2026-12-11'}
+        final = {'type': 'assistant', 'message': {'role': 'assistant', 'content': [], 'stop_reason': 'end_turn'}}
+        def records(*rows):
+            return io.BytesIO(b''.join(json.dumps({'sessionId': SESSION, **row}).encode() + b'\n' for row in rows))
+        bridge.quiescent_history(records(enqueue, remove, final), SESSION, WORKSPACE)
+        for rows in ((enqueue, final), (remove, final), (enqueue, enqueue, remove, final),
+                     (enqueue, {**remove, 'reason': 'cancelled'}, final),
+                     (enqueue, {**remove, 'content': notice.replace('child1', 'child2')}, final)):
+            with self.assertRaises(Denied):
+                bridge.quiescent_history(records(*rows), SESSION, WORKSPACE)
 
     def test_structured_absorbed_prompt_requires_matching_delivery_attachment(self):
         enqueue = {'type': 'queue-operation', 'operation': 'enqueue'}
