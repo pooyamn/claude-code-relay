@@ -17,7 +17,7 @@ public sealed record LinuxCodexRuntime(string PackageRoot, string WslSha256, Dic
     internal static bool AdmittedWorkspace(string path) =>
         path == AndroidWorkspace || path.StartsWith(WorkspaceRoot + "/", StringComparison.Ordinal);
     public const string Socket = "/Users/pouya/.codex/app-server-control/app-server-control.sock";
-    public const string BinarySha256 = "09896056e5ecc23fa753f5bc300cdde6bf0226f5d09aa2fe9f3e7271bfc72d5e";
+    public const string BinarySha256 = "3a06dba71debee8e224a2456767df20081b94478eae5341af05a8ba5f132885f";
     internal static readonly string[] PackageFiles = [ "pc_native_stdio.py", "relay_core/__init__.py", "relay_core/contracts.py",
         "relay_core/identity.py", "relay_core/native_rpc.py", "relay_core/native_ws.py" ];
     public void Validate()
