@@ -569,6 +569,21 @@ class PcClaudeStdioTests(unittest.TestCase):
             with self.subTest(body=body[:50]), self.assertRaises((Denied,ValueError,UnicodeError)):
                 bridge.decode_frame(body)
 
+    def test_oversized_pdf_observer_preserves_tool_receipt_and_input_limit(self):
+        data = 'A' * 1_500_000
+        result = {'type': 'tool_result', 'tool_use_id': 'read-pdf', 'is_error': False, 'content': [
+            {'type':'document','source':{'type':'base64','data':data}}]}
+        frame = {'type':'user','session_id':SESSION,'message':{'content':[result]},'tool_use_result':{'data':data}}
+        raw = json.dumps(frame).encode()
+        receipt = json.loads(bridge.observer_line(raw, SESSION))['message']['content'][0]
+        self.assertEqual((receipt['tool_use_id'],receipt['is_error']), ('read-pdf',False))
+        self.assertNotIn(data,str(receipt))
+        with self.assertRaises(Denied): bridge.decode_frame(raw)
+        with self.assertRaises(Denied): bridge.observer_line(raw, 'another-session')
+        self.assertEqual(bridge.decode_frame(raw,bridge.MAXIMUM_NATIVE_RECORD_BYTES),frame)
+        final = b'{"type":"result","result":"done"}'
+        self.assertEqual(bridge.observer_line(final,SESSION),final)
+
     def test_unapproved_handoff_or_owner_fails_before_native_spawn(self):
         for gate in ('require_owner','attest_workspaces','checked_handoff'):
             with mock.patch.object(bridge,'require_owner'),mock.patch.object(bridge,'attest_workspaces'), \

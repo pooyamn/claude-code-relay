@@ -29,6 +29,7 @@ from relay_core.identity import Denied, proc_stat
 BINARY = OWNER / '.local/share/pc-migration-native/claude-2.1.321/claude'
 BINARY_SHA256 = '426c33815ca6645a772f722fbff10dbf2cbdb124a8aeab733c1365dbf8bbf61f'
 MAXIMUM_FRAME_BYTES = 2_097_152
+MAXIMUM_NATIVE_RECORD_BYTES = 64 * 1024 * 1024
 HELD_SESSION = 'b728b1bc-3d36-4178-aa01-fd9e9b056d9c'
 
 
@@ -46,8 +47,8 @@ def unique_object(pairs):
     return result
 
 
-def decode_frame(body):
-    if not body or len(body) > MAXIMUM_FRAME_BYTES:
+def decode_frame(body, maximum=MAXIMUM_FRAME_BYTES):
+    if not body or len(body) > maximum:
         raise Denied('Complete bounded native Claude frame required')
     value = json.loads(body.decode('utf-8', errors='strict'), object_pairs_hook=unique_object,
                        parse_constant=lambda _: (_ for _ in ()).throw(Denied('Nonfinite native value')))
@@ -329,6 +330,34 @@ def write_frame(descriptor, body, verify):
             view = view[count:]
 
 
+def observer_line(line, session):
+    frame = decode_frame(line, MAXIMUM_NATIVE_RECORD_BYTES)
+    if len(line) <= MAXIMUM_FRAME_BYTES:
+        return line
+    # The SDK has already delivered this result to the model. The observer only
+    # needs the matching tool ID, error flag, and textual presentation.
+    message = frame.get('message')
+    if frame.get('type') != 'user' or frame.get('session_id') != session or not isinstance(message, dict):
+        raise Denied('Oversized non-tool native event')
+    blocks = message.get('content')
+    if not isinstance(blocks, list) or not blocks or not all(isinstance(b, dict) and
+            b.get('type') == 'tool_result' and isinstance(b.get('tool_use_id'), str) for b in blocks):
+        raise Denied('Oversized native event lacks tool receipts')
+    for block in blocks:
+        content = block.get('content')
+        if isinstance(content, list):
+            for i, part in enumerate(content):
+                if isinstance(part, dict) and part.get('type') in ('document', 'image') and \
+                        isinstance(part.get('source'), dict) and part['source'].get('type') == 'base64':
+                    content[i] = {'type': 'text', 'text': '[' + part['type'] + ' read by Claude]'}
+    frame.pop('tool_use_result', None)
+    frame.pop('toolUseResult', None)
+    compact = json.dumps(frame, ensure_ascii=False, separators=(',', ':')).encode()
+    if len(compact) > MAXIMUM_FRAME_BYTES:
+        raise Denied('Native observer event exceeds delivery limit')
+    return compact
+
+
 def forward(selector, child, read_fd, write_fd, ready, verify_workspace, verify_native, session):
     def verify(allow_exited=False):
         verify_workspace()
@@ -351,12 +380,15 @@ def forward(selector, child, read_fd, write_fd, ready, verify_workspace, verify_
             while b'\n' in buffers[label]:
                 line, _, tail = buffers[label].partition(b'\n')
                 buffers[label] = bytearray(tail)
-                frame = decode_frame(line)
-                if label == 'parent' and frame.get('type') == 'user' and frame.get('session_id') != session:
-                    raise Denied('Parent input belongs to a different native session')
+                if label == 'native':
+                    line = observer_line(line, session)
+                else:
+                    frame = decode_frame(line)
+                    if frame.get('type') == 'user' and frame.get('session_id') != session:
+                        raise Denied('Parent input belongs to a different native session')
                 write_frame(child.stdin.fileno() if label == 'parent' else write_fd, line + b'\n',
                             lambda: verify(label == 'native'))
-            if len(buffers[label]) > MAXIMUM_FRAME_BYTES:
+            if len(buffers[label]) > (MAXIMUM_NATIVE_RECORD_BYTES if label == 'native' else MAXIMUM_FRAME_BYTES):
                 raise Denied('Partial Claude frame exceeds bound')
         # An exited child can have a final complete result buffered in stdout.
         # Drain to actual EOF; poll() alone is not delivery/terminal evidence.
@@ -372,7 +404,7 @@ def reviewed_monitor_ids(source, boundary, session, workspace):
     source.seek(0)
     uses, tasks = {}, set()
     while source.tell() < boundary:
-        row = decode_frame(next(source))
+        row = decode_frame(next(source), MAXIMUM_NATIVE_RECORD_BYTES)
         if source.tell() > boundary: raise Denied('Reviewed record boundary changed')
         cwd = row.get('cwd')
         if row.get('sessionId') != session or type(cwd) is not str or str(Path(cwd)) != cwd or \
@@ -418,7 +450,7 @@ def reviewed_background_ids(source, boundary, session, workspace):
     source.seek(0)
     uses, tasks = {}, {}
     while source.tell() < boundary:
-        row = decode_frame(next(source))
+        row = decode_frame(next(source), MAXIMUM_NATIVE_RECORD_BYTES)
         if source.tell() > boundary: raise Denied('Reviewed record boundary changed')
         cwd = row.get('cwd')
         if row.get('sessionId') != session or type(cwd) is not str or str(Path(cwd)) != cwd or \
@@ -504,7 +536,7 @@ def quiescent_history(source, session, workspace, *, initially_terminal=False, r
                 # receipts and never clear a queue, tool or background job.
                 'session-owner', 'tools-used', 'api-request-shape', 'api-request-blob', 'api-request'}
     for body in source:
-        row = decode_frame(body)
+        row = decode_frame(body, MAXIMUM_NATIVE_RECORD_BYTES)
         cwd = row.get('cwd', workspace)
         # Native shell navigation records subdirectories (DUT's real history
         # includes dut-d/kicad-hier); this does not authorize a new launch root.
