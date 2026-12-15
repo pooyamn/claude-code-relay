@@ -12,7 +12,9 @@ public static class ModelSwitchTests
         void Check(bool value, string name) { if (!value) throw new Exception(name); checks++; }
         foreach (var text in new[] { "cc model opus", "CC MODEL sonnet", "/cc@TheKhadangBot model haiku", "/model cx", "cc model" })
             Check(ModelCommand.TryParse(text, template.BotUsername, out _), "Recognize native legacy model control: " + text);
-        foreach (var text in new[] { "say cc model opus", "cc model@other opus", "/cc@other model opus", "/model@other opus", "cc clear" })
+        foreach (var text in new[] { "Cc models", " cc MODELS ", "/cc@TheKhadangBot models", "/models@TheKhadangBot" })
+            Check(ModelCommand.TryParse(text, template.BotUsername, out var argument) && argument == "", "Read-only native model list: " + text);
+        foreach (var text in new[] { "cc models opus", "/models@other", "/cc@other models", "say cc model opus", "cc model@other opus", "/cc@other model opus", "/model@other opus", "cc clear" })
             Check(!ModelCommand.TryParse(text, template.BotUsername, out _), "Do not expand unrelated legacy commands: " + text);
         var policy = template with { LinuxWorkspaceRoot = LinuxCodexRuntime.WorkspaceRoot, StateDirectory = root, ParticipantIds = [199200674] };
         var binding = new Binding(policy.ChatId, 42, "Model fixture", LinuxCodexRuntime.WorkspaceRoot + "/duts", "saved-codex", Runtime: "linux");

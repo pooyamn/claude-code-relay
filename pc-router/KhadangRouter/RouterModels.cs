@@ -8,6 +8,12 @@ public static class ModelCommand
     public static bool TryParse(string text, string bot, out string argument)
     {
         argument = "";
+        var plural = Regex.Match(text.Trim(), @"\A(?:/?cc(?:@(?<bot>[A-Za-z0-9_]+))?\s+models|/models(?:@(?<bot>[A-Za-z0-9_]+))?)\z", RegexOptions.IgnoreCase);
+        if (plural.Success)
+        {
+            var target = plural.Groups["bot"];
+            return !target.Success || target.Value.Equals(bot, StringComparison.OrdinalIgnoreCase);
+        }
         var match = Regex.Match(text.Trim(), @"\A(?:(?:/?cc)(?:@([A-Za-z0-9_]+))?\s+model|/model(?:@([A-Za-z0-9_]+))?)(?:\s+([\s\S]*))?\z", RegexOptions.IgnoreCase);
         if (!match.Success) return false;
         var named = match.Groups[1].Success ? match.Groups[1].Value : match.Groups[2].Value;
