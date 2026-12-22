@@ -57,6 +57,15 @@ jobs:
         run: |
           ./validate-release.ps1 -CandidateDirectory "$env:RUNNER_TEMP/router-candidate"
 
+      - name: Retain validated Windows router assembly
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: validated-windows-router
+          path: ${{ runner.temp }}/router-candidate/KhadangRouter.dll
+          if-no-files-found: error
+          retention-days: 3
+
 # Hosted, isolated fixtures only: no PC connector, Telegram token, model
 # login, live state or automatic deployment. All pushes (including tags), PRs
 # and published releases are tested; do not add path filters to this gate.

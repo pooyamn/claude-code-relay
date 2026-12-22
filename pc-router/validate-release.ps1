@@ -41,7 +41,7 @@ foreach($suite in @('--self-test-claude-restart','--self-test-ledger-performance
 & (Join-Path $PSScriptRoot 'test-codex-astra62-upgrade.ps1')
 if($windows){
  $acl=(& (Join-Path $PSScriptRoot 'dispatch-controller-handoff.ps1') -SelfTest)-join "`n"
- if($acl -notmatch 'Passed 4 controller-handoff ACL publication checks'){throw 'Handoff ACL publication fixture failed'}
+ if($acl -notmatch 'Passed 7 controller-handoff ACL publication checks'){throw 'Handoff ACL publication fixture failed'}
  Write-Output $acl
 }
 if((Get-FileHash -LiteralPath $assembly -Algorithm SHA256).Hash -ne $before) { throw 'Candidate changed during validation' }
