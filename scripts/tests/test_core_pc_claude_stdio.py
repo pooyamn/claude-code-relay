@@ -85,7 +85,9 @@ class PcClaudeStdioTests(unittest.TestCase):
             original = Path.lstat
             def metadata(path):
                 result = original(path)
-                if path == owner or owner in path.parents: return result
+                if path == owner or owner in path.parents:
+                    return SimpleNamespace(st_mode=result.st_mode & ~0o022, st_uid=1000,
+                                           st_nlink=result.st_nlink, st_size=result.st_size)
                 return SimpleNamespace(st_mode=result.st_mode & ~0o022, st_uid=0)
             with mock.patch.object(bridge, 'OWNER', owner), mock.patch.object(bridge, 'require_owner'), \
                     mock.patch.object(bridge, 'attest_workspaces', return_value=lambda:None), \
