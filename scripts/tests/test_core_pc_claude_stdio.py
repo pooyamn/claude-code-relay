@@ -83,16 +83,20 @@ class PcClaudeStdioTests(unittest.TestCase):
                      'source_writer': 'quiesced', 'uncertain_actions': [], 'profile': str(owner/'.claude'),
                      'history': {'path': str(history), 'bytes': len(body), 'sha256': hashlib.sha256(body).hexdigest()}}
             original = Path.lstat
+            original_fstat = os.fstat
+            def owner_stat(result):
+                fields = {k: getattr(result, k) for k in ('st_dev', 'st_ino', 'st_gid', 'st_nlink',
+                                                          'st_size', 'st_mtime_ns', 'st_ctime_ns')}
+                return SimpleNamespace(**fields, st_mode=result.st_mode & ~0o022, st_uid=1000)
             def metadata(path):
                 result = original(path)
-                if path == owner or owner in path.parents:
-                    return SimpleNamespace(st_mode=result.st_mode & ~0o022, st_uid=1000,
-                                           st_nlink=result.st_nlink, st_size=result.st_size)
+                if path == owner or owner in path.parents: return owner_stat(result)
                 return SimpleNamespace(st_mode=result.st_mode & ~0o022, st_uid=0)
             with mock.patch.object(bridge, 'OWNER', owner), mock.patch.object(bridge, 'require_owner'), \
                     mock.patch.object(bridge, 'attest_workspaces', return_value=lambda:None), \
                     mock.patch.object(bridge, 'read_pinned', return_value=(None,value)), \
                     mock.patch.object(bridge, 'validate_handoff'), mock.patch.object(Path, 'lstat', metadata), \
+                    mock.patch.object(os, 'fstat', side_effect=lambda fd: owner_stat(original_fstat(fd))), \
                     mock.patch.object(bridge, 'acquire_lease') as lease, mock.patch.object(bridge, 'no_session_writer') as writer, \
                     mock.patch.object(bridge.subprocess, 'Popen') as launch, mock.patch('sys.stdout', new_callable=io.StringIO) as out:
                 bridge.snapshot(WORKSPACE,SESSION,checkpoint,'a'*64,maintenance=True)
