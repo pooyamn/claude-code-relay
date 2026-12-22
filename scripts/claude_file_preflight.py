@@ -27,7 +27,7 @@ def rejection(event, roots):
         try:
             info = path.lstat()
             if (not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, os.geteuid())
-                    or info.st_mode & 0o022 or info.st_nlink != 1 or not 0 < info.st_size <= 20 * 1024**2
+                    or info.st_mode & 0o022 or info.st_nlink != 1 or not 0 < info.st_size <= 50_000_000
                     or path.resolve(strict=True) != path or not os.access(path, os.R_OK)):
                 break
         except (OSError, RuntimeError):

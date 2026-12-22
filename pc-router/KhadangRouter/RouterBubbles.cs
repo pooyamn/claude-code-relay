@@ -286,7 +286,7 @@ public sealed partial class Router
             {
                 lock (session.Gate)
                 {
-                    file.Failure = "Project file unavailable, changed, outside the topic, or exceeds 20 MiB";
+                    file.Failure = "Project file unavailable, changed, outside the topic, or exceeds 50 MB";
                     FileNotice(session, "Attachment not sent: " + OutboundFiles.Filename(file.Path) + " — " + file.Failure + ".");
                     Persist(session);
                 }

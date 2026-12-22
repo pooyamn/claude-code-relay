@@ -76,7 +76,7 @@ public sealed class WindowsOwnerProcess : IDisposable
                         throw new InvalidDataException("Literal artifact and ancestors required");
                 using var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
                 if (source.Length is <= 0 or > OutboundFiles.MaximumBytes)
-                    throw new InvalidDataException("Attachment exceeds 20 MiB bound");
+                    throw new InvalidDataException("Attachment exceeds 50 MB bound");
                 var bytes = new byte[checked((int)source.Length)]; source.ReadExactly(bytes);
                 if (expectedSha256 != null && !Convert.ToHexString(SHA256.HashData(bytes)).Equals(expectedSha256, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("Attachment changed before retry");

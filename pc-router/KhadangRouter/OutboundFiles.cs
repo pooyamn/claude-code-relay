@@ -25,7 +25,7 @@ public interface IOutboundFiles
 
 public sealed class OutboundFiles(RouterPolicy policy, INative? linux) : IOutboundFiles
 {
-    public const int MaximumBytes = 20 * 1024 * 1024;
+    public const int MaximumBytes = 50_000_000;
     internal static bool LiteralPath(string path) => path.Length is > 1 and <= 4096 && !path.Any(char.IsControl) &&
         Filename(path).Length is > 0 and <= 255 && !Filename(path).Contains('"') &&
         (path.StartsWith('/') && !path.Contains('\\') &&

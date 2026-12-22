@@ -52,7 +52,7 @@ def artifact_read(parameters, workspaces):
             not path.startswith(workspace + '/') or '\\' in path or \
             any(ord(c) < 32 or ord(c) == 127 for c in path) or \
             any(part in ('', '.', '..', '.git', '.codex', '.claude', '.ssh') for part in path.split('/')[1:]) or \
-            type(offset) is not int or not 0 <= offset <= 20 * 1024 * 1024 or \
+            type(offset) is not int or not 0 <= offset <= 50_000_000 or \
             expected is not None and (type(expected) is not str or not re.fullmatch('[a-f0-9]{64}', expected)):
         raise Denied('Artifact must be a literal file inside its exact bound workspace')
     descriptors = []
@@ -69,8 +69,8 @@ def artifact_read(parameters, workspaces):
         # CAD/container tools commonly create root-owned 0644 project outputs.
         # The open still runs as UID 1000: OS read permissions remain the gate.
         if not stat.S_ISREG(before.st_mode) or before.st_uid not in (0, 1000) or before.st_nlink != 1 or \
-                before.st_mode & 0o022 or not 0 < before.st_size <= 20 * 1024 * 1024 or offset >= before.st_size:
-            raise Denied('Owner-readable regular project artifact within 20 MiB required')
+                before.st_mode & 0o022 or not 0 < before.st_size <= 50_000_000 or offset >= before.st_size:
+            raise Denied('Owner-readable regular project artifact within 50 MB required')
         digest = hashlib.sha256()
         remaining = before.st_size
         while remaining:

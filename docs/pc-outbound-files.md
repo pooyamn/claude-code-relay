@@ -32,8 +32,7 @@ ordinary-owner connector still enforce the upload boundary. To verify a change
 live, correlate the successful native tool result with one confirmed Telegram
 photo receipt per expected file hash in the original chat and topic.
 
-The personal PC policy allows 16 files per final, each at most 20 MiB. This is
-a local bound, not Telegram's document-upload maximum. Telegram documents
+The personal PC policy allows 16 files per final, each at most 50 MB (50,000,000 bytes). Telegram documents
 multipart uploads, a 10 MB photo limit and 50 MB document limit in its
 [Bot API](https://core.telegram.org/bots/api#sending-files).
 
